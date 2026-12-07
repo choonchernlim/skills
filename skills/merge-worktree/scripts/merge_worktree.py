@@ -27,13 +27,16 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import time
 
 STATE = "merge-worktree.json"
 FINISH_LOG = "merge-worktree-finish.log"
 FINISH_JOB = "merge-worktree-finish.json"
+LOOKUP_TRIES = 3
 TRAILER = "Clash-resolved"
 NETWORK = 120
 MIN_GIT = (2, 32)
@@ -419,19 +422,36 @@ def herdr(*args: str, timeout: int) -> subprocess.CompletedProcess | None:
 
 
 def herdr_workspace(main: str, path: str) -> str | None:
-    """The Herdr workspace showing this worktree, when running inside Herdr."""
-    if os.environ.get("HERDR_ENV") != "1":
+    """The Herdr workspace showing this worktree, when running inside Herdr.
+
+    None means Herdr answered and shows no workspace for it. A lookup that keeps failing refuses instead:
+    treating it as "no workspace" would remove the files and leave the workspace open.
+    """
+    if os.environ.get("HERDR_ENV") != "1" or not shutil.which("herdr"):
         return None
-    done = herdr("worktree", "list", "--cwd", main, timeout=10)
-    try:
-        listed = json.loads(done.stdout)["result"]["worktrees"] if done and done.returncode == 0 else []
-    except (ValueError, KeyError, TypeError):
+    problem = "no answer"
+    for attempt in range(LOOKUP_TRIES):
+        if attempt:
+            time.sleep(1)
+        done = herdr("worktree", "list", "--cwd", main, timeout=10)
+        if done is None:
+            problem = "herdr not found or timed out"
+            continue
+        if done.returncode:
+            problem = why(done) or f"exit {done.returncode}"
+            continue
+        try:
+            listed = json.loads(done.stdout)["result"]["worktrees"]
+        except (ValueError, KeyError, TypeError):
+            problem = "herdr's worktree list was not understood"
+            continue
+        for entry in listed if isinstance(listed, list) else []:
+            if isinstance(entry, dict) and os.path.realpath(str(entry.get("path"))) == os.path.realpath(path):
+                workspace = entry.get("open_workspace_id")
+                return workspace if isinstance(workspace, str) and workspace else None
         return None
-    for entry in listed if isinstance(listed, list) else []:
-        if isinstance(entry, dict) and os.path.realpath(str(entry.get("path"))) == os.path.realpath(path):
-            workspace = entry.get("open_workspace_id")
-            return workspace if isinstance(workspace, str) and workspace else None
-    return None
+    raise Stop("refused", f"Herdr's worktree lookup failed {LOOKUP_TRIES} times, so nothing was removed; "
+                          f"run cleanup once more, and if it fails again ask the user: {problem}")
 
 
 def cleanup(repo: Repo, _args) -> dict:
@@ -464,7 +484,11 @@ def cleanup(repo: Repo, _args) -> dict:
                 "path": path, "log": log, **dropped}
     git("worktree", "remove", END, path, cwd=main)
     git("branch", "-D", END, branch, cwd=main)
-    return {"status": "removed", "method": "git", "branch": branch, "path": path, **dropped}
+    result = {"status": "removed", "method": "git", "branch": branch, "path": path, **dropped}
+    if os.environ.get("HERDR_ENV") == "1":
+        result["warnings"] = ["no Herdr workspace was found for this worktree, so git removed it; "
+                              "close the workspace in Herdr if one is still open"]
+    return result
 
 
 def finish(args) -> dict:

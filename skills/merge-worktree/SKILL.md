@@ -8,7 +8,7 @@ allowed-tools: Bash(${CLAUDE_SKILL_DIR}/scripts/merge_worktree.py *)
 
 Bring one finished worktree into its feature branch as a single reviewed merge. Run it inside the worktree; it pushes to the remote feature branch, so the feature checkout is never touched.
 
-Run `<this skill's folder>/scripts/merge_worktree.py <command>` as the whole Bash command, so the skill's pre-approval matches it: no `python3`, `cd`, environment variables, pipes or redirects; `--worktree <path>` acts on another folder. Single-quote `--title` and `--clash` values. Each command prints JSON with a `status`; relay any `problem` and `warnings`. Running this skill approves its one merge commit, its push and the cleanup, and nothing else; it asks for approval only when step 4 finds a red flag, and any later run needs a new approval. Skipping the pre-push hook needs its own yes.
+Run `<this skill's folder>/scripts/merge_worktree.py <command>` as the whole Bash command, so the skill's pre-approval matches it: no `python3`, `cd`, environment variables, pipes or redirects; `--worktree <path>` acts on another folder. Single-quote `--title` and `--clash` values. Each command prints JSON with a `status`; relay any `problem` and `warnings`. Running this skill approves its one merge commit, its push and the cleanup, red flags included, and nothing else; it never stops to ask at step 4, and any later run needs a new approval. Skipping the pre-push hook needs its own yes.
 
 ## Steps
 
@@ -25,7 +25,7 @@ Run `<this skill's folder>/scripts/merge_worktree.py <command>` as the whole Bas
    - When a conflict needs the user's intent, run `abort` and ask.
 3. **Check and review.** On the rebased branch, run the project's checks and the review passes your instructions require.
    - Fix confirmed findings and commit, then run `prepare` again so the packet matches HEAD.
-4. **Report, or stop on a red flag (gate ②).** One message, so the user can judge the worktree, or read the record of a clean run, without opening anything else:
+4. **Report (gate ②).** One message, so the user can read the record of the run without opening anything else:
    - where it goes: `feature`, pushed to `target`, and the `tip` to land
    - the spec and plan in `pair`, or that none changed; say so when `open_steps` is not zero
    - the size: `commits`, `added` and `removed` lines, and the `files`
@@ -35,20 +35,16 @@ Run `<this skill's folder>/scripts/merge_worktree.py <command>` as the whole Bas
    - how to verify it: what to run or open, and what the user should see
 
    Red flags: a check failed or did not run, a review finding is still open, `clashes` is not empty, `open_steps` is not zero, or a `continue` warned that a conflict resolution dropped a commit.
-   - **No red flag** - invoking the skill was the approval. Print the packet and go to step 5 without asking.
-   - **Any red flag** - name it, then STOP. Ask via picker:
-     - **Approve and merge** - the only consent once a red flag shows. On silence or an ambiguous reply, re-ask.
-     - **Give feedback** - revise, commit, and go back to step 1.
-     - **Cancel** - push nothing. The worktree stays, rebased onto the base.
+   - Invoking the skill was the approval, red flags included. Print the packet, name every red flag under a **Red flags** heading, and go to step 5 without asking.
 5. **Land.** Run `land --tip <the packet's tip> --title '<topic from the spec>'`.
-   - **rejected** - another merge reached the feature branch first. Go back to step 1, say what changed in the new packet, and apply step 4 again.
+   - **rejected** - another merge reached the feature branch first. Go back to step 1, say what changed in the new packet, and report it again.
    - **stale** - the worktree is not the packet's tip. Go back to step 1.
    - **refused** - relay the `problem`. The packet still stands, so `land` may be retried once the cause is fixed. When it carries `hook`, the pre-push hook refused the push: relay its output and ask via picker, **Fix the cause (Recommended)** / **Land, skipping the hook**. Only that answer reruns `land` with `--no-verify`; on silence or an ambiguous reply, re-ask. Never turn hooks off any other way.
    - **landed** - report the `merge` commit and where it was `pushed`. The feature checkout is now behind; `git pull --ff-only` there catches it up.
 6. **Clean up, last, without asking.** Report first: `cleanup` removes this folder with its ignored files, and under Herdr it closes this workspace with its agent. Relay `dropped` and `dropped_count` as soon as it returns; under Herdr this agent may close next.
    - A host that moved into the worktree, such as Claude Code after `EnterWorktree`, leaves it first (`ExitWorktree` with keep), then runs `--worktree <path> cleanup`.
-   - **removed** - the worktree and its branch are gone.
+   - **removed** - the worktree and its branch are gone. Under Herdr, a `warnings` entry means no workspace was found: close it in Herdr yourself.
    - **removing** - Herdr is closing the workspace; the branch goes after it, and the result lands in `log`.
-   - **refused** - nothing was removed; relay the `problem` and `files`.
+   - **refused** - nothing was removed; relay the `problem` and `files`. When Herdr's lookup failed, run `cleanup` once more; if it fails again, ask the user.
 
 The fresh base is the remote feature branch with its remote parent merged in, so the parent's changes arrive at every merge. The script finds both branches in git config; none is named here.

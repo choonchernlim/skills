@@ -11,6 +11,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,18 +28,25 @@ ENV = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "HERDR_"
     "GIT_COMMITTER_NAME": "Test",
     "GIT_COMMITTER_EMAIL": "test@example.com",
 }
-# A stand-in for herdr: lists the worktree in workspace w7, and removes it as Herdr would.
+# A stand-in for herdr: lists the worktree in workspace w7, and removes it as Herdr would. Its modes: fail
+# (remove fails), flaky (the first list fails), down (every list fails), unlisted (list shows no workspace).
 FAKE_HERDR = f"""#!{sys.executable}
 import json, os, subprocess, sys
 args = sys.argv[1:]
 with open(os.environ["FAKE_HERDR_LOG"], "a") as log:
     log.write(" ".join(args) + "\\n")
+mode = os.environ.get("FAKE_HERDR_MODE")
 if args[:2] == ["worktree", "list"]:
-    print(json.dumps({{"result": {{"worktrees": [{{"path": os.environ["FAKE_WORKTREE"], "open_workspace_id": "w7"}}]}}}}))
+    with open(os.environ["FAKE_HERDR_LOG"]) as log:
+        first = log.read().count("worktree list") == 1
+    if mode == "down" or (mode == "flaky" and first):
+        sys.exit("socket busy")
+    workspace = None if mode == "unlisted" else "w7"
+    print(json.dumps({{"result": {{"worktrees": [{{"path": os.environ["FAKE_WORKTREE"], "open_workspace_id": workspace}}]}}}}))
 elif args[:2] == ["worktree", "remove"]:
     if args[2:] != ["--workspace", "w7"]:
         sys.exit("unknown option: " + " ".join(args[2:]))
-    if os.environ.get("FAKE_HERDR_MODE") == "fail":
+    if mode == "fail":
         sys.exit("remove failed")
     subprocess.run(["git", "-C", os.environ["FAKE_MAIN"], "worktree", "remove", os.environ["FAKE_WORKTREE"]], check=True)
 """
@@ -338,8 +346,8 @@ def cleanup_removes_the_worktree_and_branch(base: str) -> tuple:
     return [got["status"], os.path.isdir(places["v1"]), branches], ["removed", False, ""]
 
 
-def herdr_cleanup(base: str, mode: str = "ok") -> tuple[dict, dict, list[str], dict]:
-    """Land v1, then clean up under a fake Herdr: the reply, the finish log, Herdr's calls, and the places."""
+def herdr_cleanup_reply(base: str, mode: str = "ok") -> tuple[dict, dict, str]:
+    """Land v1, then clean up under a fake Herdr: the reply, the places, and the fake's call log."""
     places = world(base)
     landed(places)
     bin_dir, log = os.path.join(base, "bin"), os.path.join(base, "herdr.log")
@@ -350,11 +358,21 @@ def herdr_cleanup(base: str, mode: str = "ok") -> tuple[dict, dict, list[str], d
     env = ENV | {"HERDR_ENV": "1", "PATH": f"{bin_dir}{os.pathsep}{ENV['PATH']}", "FAKE_HERDR_LOG": log,
                  "FAKE_WORKTREE": places["v1"], "FAKE_MAIN": places["main"], "FAKE_HERDR_MODE": mode}
     got = run(places["v1"], "cleanup", env=env)
+    return got, places, log
+
+
+def herdr_calls(log: str) -> list[str]:
+    with open(log, encoding="utf-8") as handle:
+        return [line.split()[1] for line in handle]
+
+
+def herdr_cleanup(base: str, mode: str = "ok") -> tuple[dict, dict, list[str], dict]:
+    """The same, once the detached finish has written its log: the reply, the log, Herdr's calls, the places."""
+    got, places, log = herdr_cleanup_reply(base, mode)
     deadline = time.monotonic() + 20
     while not os.path.exists(got["log"]) and time.monotonic() < deadline:
         time.sleep(0.1)
-    with open(log, encoding="utf-8") as handle:
-        calls = [line.split()[1] for line in handle]
+    calls = herdr_calls(log)
     with open(got["log"], encoding="utf-8") as handle:
         finished = json.load(handle)
     return got, finished, calls, places
@@ -372,6 +390,36 @@ def failed_herdr_remove_is_logged_and_keeps_the_branch(base: str) -> tuple:
     return ([got["status"], finished["status"], "branch" in finished, os.path.isdir(places["v1"]),
              bool(git(places["main"], "branch", "--list", "worktree-v1"))],
             ["removing", "refused", False, True, True])
+
+
+def lookup_retry_survives_one_failed_list(base: str) -> tuple:
+    got, finished, calls, places = herdr_cleanup(base, "flaky")
+    return ([got["status"], calls, finished["status"], os.path.isdir(places["v1"])],
+            ["removing", ["list", "list", "remove"], "removed", False])
+
+
+def failed_herdr_lookup_refuses_and_removes_nothing(base: str) -> tuple:
+    got, places, log = herdr_cleanup_reply(base, "down")
+    calls = herdr_calls(log)
+    return ([got["status"], "socket busy" in got["problem"], calls, os.path.isdir(places["v1"]),
+             bool(git(places["main"], "branch", "--list", "worktree-v1"))],
+            ["refused", True, ["list"] * 3, True, True])
+
+
+def unlisted_workspace_under_herdr_uses_git_and_warns(base: str) -> tuple:
+    got, places, _ = herdr_cleanup_reply(base, "unlisted")
+    return ([got["status"], got["method"], len(got["warnings"]), os.path.isdir(places["v1"])],
+            ["removed", "git", 1, False])
+
+
+def missing_herdr_binary_uses_git(base: str) -> tuple:
+    places = world(base)
+    landed(places)
+    bin_dir = os.path.join(base, "gitonly")
+    os.makedirs(bin_dir)
+    os.symlink(shutil.which("git"), os.path.join(bin_dir, "git"))
+    got = run(places["v1"], "cleanup", env=ENV | {"HERDR_ENV": "1", "PATH": bin_dir})
+    return [got["status"], got["method"], os.path.isdir(places["v1"])], ["removed", "git", False]
 
 
 def cleanup_runs_from_outside_with_the_worktree_option(base: str) -> tuple:
@@ -636,6 +684,10 @@ CASES = [
     cleanup_removes_the_worktree_and_branch,
     cleanup_goes_through_herdr,
     failed_herdr_remove_is_logged_and_keeps_the_branch,
+    lookup_retry_survives_one_failed_list,
+    failed_herdr_lookup_refuses_and_removes_nothing,
+    unlisted_workspace_under_herdr_uses_git_and_warns,
+    missing_herdr_binary_uses_git,
     cleanup_runs_from_outside_with_the_worktree_option,
     empty_resolution_keeps_its_clash_note,
     empty_resolution_without_notes_is_dropped,

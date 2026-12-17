@@ -28,6 +28,7 @@ Each skill is self-contained, so you can install one without the others.
 | [docsmith](skills/docsmith/SKILL.md) | Writes READMEs, guides, requirements, and ADRs to one house style, checked by a linter. |
 | [merge-worktree](skills/merge-worktree/SKILL.md) | Merges a finished worktree into its feature branch as one reviewed merge, then removes it. |
 | [review-feature](skills/review-feature/SKILL.md) | Reviews everything merged into a feature branch since its last review as one change, then pushes the fixes you approve. |
+| [release-feature](skills/release-feature/SKILL.md) | Takes an Azure DevOps feature branch through its environment branches, fixing failing CI until each pull request merges. |
 
 ## Getting Started
 

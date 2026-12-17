@@ -27,6 +27,12 @@
       "paths": ["skills/tokenminator/assets/*", "skills/tokenminator/scripts/test_assets.py", "scripts/*"]
     },
     {
+      "id": "release-feature-selftest",
+      "cmd": ["python3", "skills/release-feature/scripts/test_release_feature.py"],
+      "parse": "blocks",
+      "paths": ["skills/release-feature/*"]
+    },
+    {
       "id": "merge-worktree-selftest",
       "cmd": ["python3", "skills/merge-worktree/scripts/test_merge_worktree.py"],
       "parse": "blocks",
